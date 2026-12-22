@@ -605,38 +605,45 @@ class UserMountCache implements IUserMountCache {
 		string $mountProvider,
 		?int $mountId = null,
 	): void {
-		$query = $this->connection->getQueryBuilder();
-		$query->insert('mounts')
-			->values([
-				'storage_id' => $query->createNamedParameter($rootCacheEntry->getStorageId()),
-				'root_id' => $query->createNamedParameter($rootCacheEntry->getId()),
-				'user_id' => $query->createNamedParameter($user->getUID()),
-				'mount_point' => $query->createNamedParameter($mountPoint),
-				'mount_point_hash' => $query->createNamedParameter(hash('xxh128', $mountPoint)),
-				'mount_id' => $query->createNamedParameter($mountId),
-				'mount_provider_class' => $query->createNamedParameter($mountProvider)
-			]);
+		$this->connection->beginTransaction();
 
-		try {
-			$query->executeStatement();
+		if ($this->getMountAtPath($user, $mountPoint) === null) {
+			$query = $this->connection->getQueryBuilder();
+			$query->insert('mounts')
+				->values([
+					'storage_id' => $query->createNamedParameter($rootCacheEntry->getStorageId()),
+					'root_id' => $query->createNamedParameter($rootCacheEntry->getId()),
+					'user_id' => $query->createNamedParameter($user->getUID()),
+					'mount_point' => $query->createNamedParameter($mountPoint),
+					'mount_point_hash' => $query->createNamedParameter(hash('xxh128', $mountPoint)),
+					'mount_id' => $query->createNamedParameter($mountId),
+					'mount_provider_class' => $query->createNamedParameter($mountProvider)
+				]);
 
-			unset($this->mountsForUsers[$user->getUID()]);
-		} catch (DbalException $e) {
-			if ($e->getReason() !== DbalException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
-				throw $e;
+			try {
+				$query->executeStatement();
+
+				unset($this->mountsForUsers[$user->getUID()]);
+			} catch (DbalException $e) {
+				if ($e->getReason() !== DbalException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
+					$this->connection->rollBack();
+					throw $e;
+				}
 			}
+
+			$cachedMount = new CachedMountInfo(
+				$user,
+				$rootCacheEntry->getStorageId(),
+				$rootCacheEntry->getId(),
+				$mountPoint,
+				$mountProvider,
+				$mountId,
+				$rootCacheEntry->getPath(),
+			);
+			$this->eventDispatcher->dispatchTyped(new UserMountAddedEvent($cachedMount));
 		}
 
-		$cachedMount = new CachedMountInfo(
-			$user,
-			$rootCacheEntry->getStorageId(),
-			$rootCacheEntry->getId(),
-			$mountPoint,
-			$mountProvider,
-			$mountId,
-			$rootCacheEntry->getPath(),
-		);
-		$this->eventDispatcher->dispatchTyped(new UserMountAddedEvent($cachedMount));
+		$this->connection->commit();
 	}
 
 	/**
